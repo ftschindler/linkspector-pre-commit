@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -131,4 +131,51 @@ test('the shim it writes really launches the browser linkspector then drives', a
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
+})
+
+test('cleanCorruptedCache removes a cache folder missing the executable', async () => {
+  const { cleanCorruptedCache } = await import('../bin/shared.js')
+  const { Cache } = await import('@puppeteer/browsers')
+  const { homedir } = await import('node:os')
+  const { join } = await import('node:path')
+  const defaultRoot = join(homedir(), '.cache', 'puppeteer')
+  const cache = new Cache(defaultRoot)
+  const cacheDir = cache.installationDir('chrome', process.platform, process.arch)
+
+  if (!existsSync(cacheDir)) {
+    return
+  }
+
+  const versionDirs = readdirSync(cacheDir, { withFileTypes: true })
+    .filter((dirent) => dirent.isDirectory())
+    .map((dirent) => dirent.name)
+
+  if (versionDirs.length === 0) {
+    return
+  }
+
+  const platform = process.platform
+  let expectedSubdir
+  if (platform === 'linux') {
+    expectedSubdir = 'chrome-linux64'
+  } else if (platform === 'darwin') {
+    expectedSubdir = process.arch === 'arm64' ? 'chrome-mac-arm64' : 'chrome-mac'
+  } else if (platform === 'win32') {
+    expectedSubdir = 'chrome-win'
+  } else {
+    return
+  }
+
+  const corruptedPath = join(cacheDir, 'corrupted-version')
+  const corruptedExpectedPath = join(corruptedPath, expectedSubdir)
+  mkdirSync(corruptedExpectedPath, { recursive: true })
+
+  assert.equal(existsSync(corruptedPath), true)
+  await cleanCorruptedCache()
+  assert.equal(existsSync(corruptedPath), false)
+})
+
+test('executableExists returns true when the browser is installed', async () => {
+  const { executableExists } = await import('../bin/shared.js')
+  assert.equal(executableExists(), true)
 })

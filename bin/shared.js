@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
@@ -22,16 +22,96 @@ export function run(script, args, options = {}) {
   return spawnSync(process.execPath, [script, ...args], { stdio: 'inherit', ...options })
 }
 
-export function installBrowser() {
-  // Naming no version on purpose: the pinned puppeteer resolves its own, so this
-  // cannot drift from the pin the way a literal `chrome@...` does. It is a no-op
-  // once the browser is cached, and it is what makes the check work in a restored
-  // hook environment whose postinstall never ran.
-  const installed = run(binary('puppeteer'), ['browsers', 'install', 'chrome'], { stdio: 'pipe' })
-  if (installed.status !== 0) {
-    process.stderr.write(installed.stderr?.toString() ?? '')
-    console.error('linkspector-pre-commit: could not install the browser puppeteer launches')
-    process.exit(installed.status ?? 1)
+export async function installBrowser() {
+  const maxRetries = 3
+  let lastError = null
+
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    await cleanCorruptedCache()
+
+    const installed = run(binary('puppeteer'), ['browsers', 'install', 'chrome'], { stdio: 'pipe' })
+    if (installed.status === 0) {
+      if (executableExists()) {
+        return
+      }
+      lastError = new Error('Installation succeeded but executable is missing')
+    } else {
+      const stderr = installed.stderr?.toString() ?? 'Installation failed'
+      lastError = new Error(stderr)
+    }
+
+    if (attempt < maxRetries) {
+      const delay = Math.pow(2, attempt) * 1000
+      console.error(`Attempt ${attempt} failed, retrying in ${delay}ms...`)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay)
+    }
+  }
+
+  process.stderr.write(lastError.stack ?? lastError.message)
+  console.error('linkspector-pre-commit: could not install the browser puppeteer launches')
+  process.exit(1)
+}
+
+export async function cleanCorruptedCache() {
+  let cacheDir
+  try {
+    const { Cache } = await import('@puppeteer/browsers')
+    const { homedir } = await import('node:os')
+    const { join } = await import('node:path')
+    const defaultRoot = join(homedir(), '.cache', 'puppeteer')
+    const cache = new Cache(defaultRoot)
+    cacheDir = cache.installationDir('chrome', process.platform, process.arch)
+  } catch {
+    return
+  }
+
+  if (!existsSync(cacheDir)) {
+    return
+  }
+
+  const platform = process.platform
+  const arch = process.arch
+  let expectedSubdir
+
+  if (platform === 'linux') {
+    expectedSubdir = 'chrome-linux64'
+  } else if (platform === 'darwin') {
+    expectedSubdir = arch === 'arm64' ? 'chrome-mac-arm64' : 'chrome-mac'
+  } else if (platform === 'win32') {
+    expectedSubdir = 'chrome-win'
+  } else {
+    return
+  }
+
+  try {
+    const versionDirs = readdirSync(cacheDir, { withFileTypes: true })
+      .filter((dirent) => dirent.isDirectory())
+      .map((dirent) => dirent.name)
+
+    for (const versionDir of versionDirs) {
+      const versionPath = join(cacheDir, versionDir)
+      const expectedPath = join(versionPath, expectedSubdir)
+      const executablePath = join(
+        expectedPath,
+        platform === 'win32' ? 'chrome.exe' : 'chrome',
+      )
+
+      if (existsSync(expectedPath) && !existsSync(executablePath)) {
+        rmSync(versionPath, { recursive: true, force: true })
+        console.error(`Removed corrupted cache: ${versionPath}`)
+      }
+    }
+  } catch {
+  }
+}
+
+export function executableExists() {
+  try {
+    const puppeteer = require('puppeteer')
+    const executablePath = puppeteer.default.executablePath()
+    return existsSync(executablePath)
+  } catch {
+    return false
   }
 }
 

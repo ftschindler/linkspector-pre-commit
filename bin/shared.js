@@ -22,12 +22,12 @@ export function run(script, args, options = {}) {
   return spawnSync(process.execPath, [script, ...args], { stdio: 'inherit', ...options })
 }
 
-export function installBrowser() {
+export async function installBrowser() {
   const maxRetries = 3
   let lastError = null
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    cleanCorruptedCache()
+    await cleanCorruptedCache()
 
     const installed = run(binary('puppeteer'), ['browsers', 'install', 'chrome'], { stdio: 'pipe' })
     if (installed.status === 0) {
@@ -52,8 +52,19 @@ export function installBrowser() {
   process.exit(1)
 }
 
-function cleanCorruptedCache() {
-  const cacheDir = join(require.resolve('puppeteer-core'), '..', '..', '..', '.cache', 'puppeteer', 'chrome')
+export async function cleanCorruptedCache() {
+  let cacheDir
+  try {
+    const { Cache } = await import('@puppeteer/browsers')
+    const { homedir } = await import('node:os')
+    const { join } = await import('node:path')
+    const defaultRoot = join(homedir(), '.cache', 'puppeteer')
+    const cache = new Cache(defaultRoot)
+    cacheDir = cache.installationDir('chrome', process.platform, process.arch)
+  } catch {
+    return
+  }
+
   if (!existsSync(cacheDir)) {
     return
   }
@@ -94,7 +105,7 @@ function cleanCorruptedCache() {
   }
 }
 
-function executableExists() {
+export function executableExists() {
   try {
     const puppeteer = require('puppeteer')
     const executablePath = puppeteer.default.executablePath()
